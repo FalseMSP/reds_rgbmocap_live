@@ -26,11 +26,37 @@ def assert_sources(snapshot):
 def atomic(path,value):
     temp=path.with_name(path.name+'.partial');temp.write_text(json.dumps(value,indent=2),encoding='utf8');os.replace(temp,path)
 
+def linux_setup():
+    """Linux install: requirements-based runtimes, no Windows wheel locks.
+
+    The audited pins in installer/runtime-lock.json are win_amd64-only, so
+    Linux builds the same managed layout from requirements/ plus the
+    PyTorch cu128 index, then records the same source contract so
+    launch_live.verify() accepts the installation.
+    """
+    folder=ROOT/'.setup';folder.mkdir(parents=True,exist_ok=True)
+    with app_lock(ROOT):
+        pending=folder/'git-sync.pending';pending.write_text('Run install.sh to complete or retry.\n',encoding='utf8')
+        try:
+            sys.path.insert(0,str(ROOT/'tools'))
+            from linux_runtime import install as install_runtimes, write_state
+            print('Building the Linux runtimes from requirements/ (torch cu128)...',flush=True)
+            install_runtimes()
+            write_state()
+        finally:
+            pending.unlink(missing_ok=True)
+    from tools.optional_support import prepare as prepare_support
+    prepare_support(ROOT, camera_align=False)
+
+
 def setup():
     parser=argparse.ArgumentParser()
     parser.add_argument('--with-camera-align', action='store_true', help='Also prepare optional PEAR camera alignment.')
     parser.add_argument('--verify-all',action='store_true',help='Recheck all installed runtime RECORD hashes and imports, ignoring recent verification metadata.')
+    parser.add_argument('--linux',action='store_true',help='Install requirements-based Linux runtimes instead of the Windows wheel locks.')
     args=parser.parse_args();folder=ROOT/'.setup';resources=folder/'bootstrap-git';resources.mkdir(parents=True,exist_ok=True)
+    if args.linux or os.name!='nt':
+        return linux_setup()
     with app_lock(ROOT):
         pending=folder/'git-sync.pending';pending.write_text('Run install.cmd to complete or retry.\n',encoding='utf8')
         frozen=source_snapshot()

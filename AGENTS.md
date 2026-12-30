@@ -52,3 +52,17 @@ reference for work on this app.
   YOLOv8s model catalog entry.
 - Before claiming compatibility, test the selected real model, stream transport,
   and the named receiver configuration. Report test coverage and limitations.
+- The one-click Blender flow (`launch_live.py --autostart` -> `LiveWindow`
+  `_one_click_step`) drives the same widgets a user would click: camera scan,
+  slot assignment, `pear_start_tracking`, `toggle_live_stream`. Keep every step
+  idempotent and retryable; never bypass model readiness.
+- Live face capture (`mocap/live_face.py` + `live_face_boot.py`) runs in the
+  base ExMR interpreter as its own process, emits one JSON object per stdout
+  line, and reuses `face_runtime.setup`, `face_data.CHANNELS` and the causal
+  `AdaptiveFilter`/`expression_profile` smoothing. GPU delegate is probed once
+  with a real task creation and falls back to CPU. Face values ride the bone
+  stream ('C' channels + 'E' frames) and VMC `/VMC/Ext/Blend/Shape`.
+- Linux installs build managed runtimes from `requirements/` via
+  `tools/linux_runtime.py` (torch cu128 index), not the Windows wheel locks.
+  Runtime executables resolve through `runtime_registry.interpreter()`; never
+  hardcode `runtime/python.exe` in new code.

@@ -4,15 +4,22 @@
 
 ## Install and update
 
-Use Windows x64, a compatible NVIDIA GPU and driver, and a writable folder.
-Initial setup needs internet access and disk space for a private Python
-runtime. Clone this repository or extract its source ZIP.
+Use Windows or Linux x64, a compatible NVIDIA GPU and driver, and a writable
+folder. Initial setup needs internet access and disk space for a private
+Python runtime. Clone this repository or extract its source ZIP.
 
     git clone https://github.com/toyxyz/rgbmocap_live.git
 
-Run `install.cmd` from the Live folder. Use `install.cmd --with-camera-align`
-for the optional automatic camera solver. For InstantHMR, run
-`Setup_InstantHMR.cmd` after the base install. Start `RGBMoCapLive.cmd`.
+**Windows**: run `install.cmd` (add `--with-camera-align` for the optional
+automatic camera solver), then start `RGBMoCapLive.cmd`. For InstantHMR, run
+`Setup_InstantHMR.cmd` after the base install.
+
+**Linux**: run `./install.sh`, then start `./RGBMoCapLive.sh`. The runtime is
+built from the readable requirement pins (torch cu128); Camera Align and the
+optional overlays are not part of the Linux install yet.
+
+For a fully automated setup from inside Blender, see
+[One-click live capture](ONE_CLICK.md).
 
 Close Live before setup or updates. Pull new source in a Git checkout, or
 extract a new source ZIP to a separate folder. Run `install.cmd` when the

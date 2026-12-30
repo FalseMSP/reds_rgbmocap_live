@@ -6,10 +6,12 @@ from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, QTimer
-from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from .bone_stream import BoneStream, PORT
+from .face_data import CHANNELS
+from .live_face_session import LiveFaceSession
 from .gui import MainWindow
 from .live_camera_view import LiveCameraViewport
 from .live_pose import ACTOR, LABEL, LivePose
@@ -18,12 +20,19 @@ from .pear.camera_pose import CameraPose, assumed_camera
 from .unreal_stream import UnrealStream
 from .vmc_stream import VMC_HOST, VMC_PORT, VmcStream
 
-STALE_SECONDS = .75
+# Weak GPUs can drop below one pose per second; a short stale window
+# made the stream pause (and receivers drop the actor) during spikes.
+STALE_SECONDS = 2.0
 
 
 class LiveWindow(MainWindow):
-    def __init__(self, video=None):
+    def __init__(self, video=None, one_click=None):
         self._live_backend = 'pear'
+        self._one_click = dict(one_click) if one_click else None
+        self._one_click_tick = 0
+        self._one_click_models = False
+        self._face_device_index = None
+        self._live_face = None
         self._live_camera_signature = None
         self._live_camera_baseline = None
         self._live_auto_cameras = []
@@ -35,6 +44,8 @@ class LiveWindow(MainWindow):
         self.people_panel.show()
         if video is not None:
             self.load_pear_videos([video])
+        if self._one_click is not None:
+            QTimer.singleShot(200, self._one_click_step)
 
     def create_motion_view(self):
         view = LiveCameraViewport()
@@ -240,10 +251,120 @@ class LiveWindow(MainWindow):
         super().pear_reset_bones()
         self.live_sync_camera_view()
 
+    # ------------------------------------------------- one-click launch
+    def _one_click_status(self, message):
+        self.status.setText(message)
+        self.status.repaint()
+
+    def _one_click_step(self):
+        """Blender-launched autostart: camera -> capture -> stream + face ->
+        download missing models -> track. The stream sender and the face worker
+        start as soon as the camera runs, so Blender connects immediately and
+        everything that can run in parallel does."""
+        config = self._one_click
+        if config is None:
+            return
+        self._one_click_tick += 1
+        camera = int(config.get('camera', 0))
+        try:
+            if not getattr(self, 'pear_devices', None):
+                if self._one_click_tick > 80:
+                    return self._one_click_status('One-click: no webcams found. Assign a camera manually.')
+                QTimer.singleShot(250, self._one_click_step); return
+            self.pear_resize_slots(1)
+            combo = self.pear_cameras[0]
+            row = next((i for i in range(1, combo.count())
+                        if (combo.itemData(i) or {}).get('mf_index') == camera), None)
+            if row is None:
+                row = 1 if combo.count() > 1 else None
+            if row is None:
+                return self._one_click_status('One-click: the requested camera is not available.')
+            if combo.currentIndex() != row:
+                combo.setCurrentIndex(row)
+            if not getattr(self, 'pear_capture_streams', None):
+                if self._one_click_tick > 240:
+                    return self._one_click_status('One-click: the camera preview did not start. Retry from Blender.')
+                QTimer.singleShot(250, self._one_click_step); return
+            if self._stream_sender is None:
+                self.stream_target.setCurrentIndex(0)
+                self.stream_port.setValue(int(config.get('blender_port', PORT)))
+                self.toggle_live_stream()
+                if self._stream_sender is None:
+                    QTimer.singleShot(1000, self._one_click_step); return
+            if config.get('face', True) and self._live_face is None and self.face_enabled.isChecked():
+                self._face_device_index = config.get('face_camera', config.get('camera', 0))
+                self.toggle_live_face(True)
+            name, keys, assets, stage, ready = self.pear_backend()
+            if not ready[0]:
+                return self._one_click_status('One-click: ' + name + ' support is missing. Run install and restart.')
+            from .models import missing
+            absent = missing(assets)
+            if absent:
+                names = ', '.join(model.name for model in absent)
+                if not self._one_click_models and not self.busy:
+                    # Download the missing models here instead of waiting for a
+                    # manual Model Manager visit: one click then truly starts
+                    # everything, and the downloads run while the stream and
+                    # face worker already connect.
+                    self._one_click_models = True
+                    self._one_click_status('One-click: downloading models (' + names + ')...')
+                    self.start_model_jobs([('download', ['--model', model.key]) for model in absent])
+                else:
+                    self._one_click_status('One-click: preparing models (' + names + ')...')
+                QTimer.singleShot(1000, self._one_click_step); return
+            if not self._pear_running:
+                self.pear_start_tracking()
+                if not self._pear_running:
+                    QTimer.singleShot(1000, self._one_click_step); return
+            self._one_click = None
+            self._one_click_status('One-click live is running. Stream to Blender is active.')
+        except (OSError, RuntimeError, ValueError) as error:
+            self._one_click_status('One-click failed: ' + str(error))
+
+    # ------------------------------------------------------ live face
+    def _face_device(self):
+        if self._face_device_index is not None:
+            return self._face_device_index
+        config = self._one_click or {}
+        return config.get('face_camera', config.get('camera', 0))
+
+    def toggle_live_face(self, enabled=None):
+        if enabled is None:
+            enabled = self.face_enabled.isChecked()
+        if not enabled:
+            self.stop_live_face(); return
+        if self._live_face is None:
+            self._live_face = LiveFaceSession()
+        self.face_status.setText('Face worker starting...')
+        self._live_face.start(self._face_device(), delegate='auto')
+
+    def set_neutral_face_live(self):
+        if self._live_face is not None and self._live_face.running:
+            self._live_face.stop()
+        self.face_status.setText('Capturing a neutral expression...')
+        self.toggle_live_face(True)
+
+    def stop_live_face(self):
+        if self._live_face is not None:
+            self._live_face.stop()
+        self.face_status.setText('')
+
+    def _publish_face(self, clear=False):
+        session = self._live_face
+        sender = self._stream_sender
+        if session is None or sender is None:
+            return
+        values = None if clear else session.face()
+        if isinstance(sender, VmcStream):
+            sender.publish_face(None if values is None else dict(zip(CHANNELS, values)))
+        else:
+            sender.publish_face(ACTOR, CHANNELS, values)
+
     def shutdown_preview(self):
         if getattr(self, '_live_shutdown', False):
             return
         self._live_shutdown = True
+        self.stop_live_face()
         super().shutdown_preview()
 
     def pear_sync_controls(self):
@@ -316,6 +437,20 @@ class LiveWindow(MainWindow):
         destination.addRow('IP address', self.vmc_host)
         destination.addRow('UDP port', self.vmc_port)
         layout.addWidget(self.vmc_controls)
+        self.face_controls = QWidget()
+        face = QFormLayout(self.face_controls)
+        face.setContentsMargins(0, 0, 0, 0)
+        self.face_enabled = QCheckBox('Track face expressions')
+        self.face_enabled.setChecked(True)
+        self.face_enabled.toggled.connect(self.toggle_live_face)
+        self.set_neutral = QPushButton('Set Neutral Face')
+        self.set_neutral.setToolTip('Recalibrate the neutral expression from the following seconds.')
+        self.set_neutral.clicked.connect(self.set_neutral_face_live)
+        face.addRow(self.face_enabled, self.set_neutral)
+        self.face_status = QLabel()
+        self.face_status.setWordWrap(True)
+        face.addRow(self.face_status)
+        layout.addWidget(self.face_controls)
         self.live_stream_help = QLabel()
         self.live_stream_help.setWordWrap(True)
         layout.addWidget(self.live_stream_help)
@@ -399,8 +534,12 @@ class LiveWindow(MainWindow):
         return now - stamp <= STALE_SECONDS
 
     def release_live_pose(self):
+        """Tracking loss holds the last published pose: the receiver keeps the
+        streamed rig in place instead of dropping the actor (the rig used to
+        vanish in Blender whenever the pose went stale). Only the face relaxes
+        to neutral while the body holds."""
         if self._stream_sender is not None and self._published:
-            self._stream_sender.publish((), ())
+            self._publish_face(clear=True)
         self._published = False
         self._publish_times.clear()
 
@@ -426,6 +565,15 @@ class LiveWindow(MainWindow):
         target = self.stream_target.currentIndex()
         self.stream_port_controls.setVisible(target == 0)
         self.vmc_controls.setVisible(target == 2)
+        face = self._live_face
+        if face is not None:
+            if face.message:
+                self.face_status.setText(face.message)
+            elif face.running:
+                values = face.face()
+                state = ('tracking · ' + (face.delegate or 'cpu').upper()) if values \
+                    else ('searching for a face · ' + (face.delegate or 'cpu').upper() if face.delegate else 'starting')
+                self.face_status.setText('Face: ' + state)
         help_text = (
             'Connect the RGB MoCap Blender add-on to 127.0.0.1.',
             'Run Setup_UnrealStream.cmd, then add RGB MoCap as a Message Bus source in Unreal.',
@@ -457,7 +605,7 @@ class LiveWindow(MainWindow):
             self.stream_status.setText(error or self._stream_error)
             return
         if not available:
-            self.stream_status.setText(f'{connection}\n{LABEL} · Waiting for {self.pear_backend()[0]} pose.')
+            self.stream_status.setText(f'{connection}\n{LABEL} · Holding last pose (waiting for {self.pear_backend()[0]}).')
         elif self.pose_is_paused_video(self._latest_pose[2][0]):
             self.stream_status.setText(f'{connection}\n{LABEL} · Holding current frame')
         else:
@@ -480,3 +628,4 @@ class LiveWindow(MainWindow):
         self._publish_times.append(now)
         while self._publish_times and self._publish_times[0] < now - 1:
             self._publish_times.popleft()
+        self._publish_face()

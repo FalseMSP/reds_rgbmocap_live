@@ -122,6 +122,9 @@ class BoneStream:
             self.listener.close()
             raise
         self.latest = (), None
+        # Live face expressions ride the same stream: channels are declared
+        # once per actor ('C'), then float frames ('E') beside each pose.
+        self.face = None, (), None
         self.changed = Event()
         self.stopping = Event()
         self.connected = False
@@ -134,6 +137,11 @@ class BoneStream:
 
     def publish(self, actors, selected):
         self.latest = actors, selected
+        self.changed.set()
+
+    def publish_face(self, actor, channels, values):
+        """values: sequence of floats matching channels, or None (no face)."""
+        self.face = actor, tuple(channels), None if values is None else tuple(values)
         self.changed.set()
 
     def error(self):
@@ -176,8 +184,10 @@ class BoneStream:
 
     def _send(self, client):
         known = {}
+        face_known = None
         sequence = 0
         last = None
+        last_face = None
         incoming = bytearray()
         baking = None
         include_selection = False
@@ -209,6 +219,22 @@ class BoneStream:
                 client.sendall(packet(b'S', b''.join(parts)))
                 last = snapshot
                 sequence += 1
+            face = self.face
+            if face is not last_face:
+                actor, channels, values = face
+                if actor and channels:
+                    identity = (actor, channels)
+                    if identity != face_known:
+                        header = json.dumps(dict(actor=actor, channels=list(channels)),
+                                            ensure_ascii=False, separators=(',', ':'))
+                        client.sendall(packet(b'C', header.encode('utf-8')))
+                        face_known = identity
+                    count = 0 if values is None else len(values)
+                    body = bytearray(bytes.fromhex(actor) + struct.pack('<H', count))
+                    if values:
+                        body.extend(struct.pack(f'<{count}f', *values))
+                    client.sendall(packet(b'E', bytes(body)))
+                last_face = face
             reply = self.bake_reply
             if reply is not None:
                 self.bake_reply = None

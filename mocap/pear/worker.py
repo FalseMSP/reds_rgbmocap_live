@@ -1,5 +1,5 @@
 """Latest-frame live inference. No recordings, inference archives or project writes."""
-import sys,threading,json,time,traceback
+import os,sys,threading,json,time,traceback
 
 def main(*, instant=False):
     import os
@@ -271,7 +271,17 @@ class LatestCamera:
         self.thread=threading.Thread(target=self.run,args=(device,height),daemon=True);self.thread.start()
     def run(self,device,height):
         try:
-            for backend,index in ((self.cv.CAP_MSMF,device.get('mf_index')),(self.cv.CAP_DSHOW,device.get('ds_index'))):
+            if os.name!='nt':
+                # Linux: V4L2 by index or device path, then the auto backend.
+                candidates=[]
+                path=device.get('v4l2_path')
+                if path is not None:candidates.append((self.cv.CAP_V4L2,path))
+                index=device.get('mf_index')
+                if index is not None:candidates.append((self.cv.CAP_V4L2,int(index)))
+                candidates.append((self.cv.CAP_ANY,int(index if index is not None else 0)))
+            else:
+                candidates=[(self.cv.CAP_MSMF,device.get('mf_index')),(self.cv.CAP_DSHOW,device.get('ds_index'))]
+            for backend,index in candidates:
                 if index is None:continue
                 cap=None
                 try:

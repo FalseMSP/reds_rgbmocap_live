@@ -1,0 +1,6 @@
+# Face Landmarker overlay, Linux x86-64 / CPython 3.12.
+# The Windows lock carries audited wheel hashes; on Linux the same
+# versions are resolved from PyPI at install time.
+mediapipe==0.10.32
+numpy>=2.3,<2.4
+opencv-contrib-python>=4.10,<5

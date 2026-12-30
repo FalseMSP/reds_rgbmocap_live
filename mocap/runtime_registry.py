@@ -32,16 +32,43 @@ def profile_for(stage, args=()):
         if model not in {None,'gvhmr','exmr','mamma','prompthmr'}: raise RuntimeError('Unsupported saved motion model: '+str(model))
     return 'shared'
 
+def interpreter(folder):
+    """Path of a managed runtime's Python executable across platforms.
+
+    Windows managed runtimes are copies of python-build-standalone with
+    python.exe; Linux copies use bin/python3.X. Resolved from the folder
+    contents so callers never hardcode a platform layout.
+    """
+    folder=Path(folder)
+    if os.name=='nt':
+        return folder/'python.exe'
+    bin_dir=folder/'bin'
+    if bin_dir.is_dir():
+        for name in ('python3','python'):
+            if (bin_dir/name).is_file():return bin_dir/name
+        for candidate in sorted(bin_dir.glob('python3.*')):
+            if candidate.is_file() and candidate.name.count('.')==1:
+                return candidate
+    return folder/'python.exe'
+
+def site_packages(folder):
+    """Site-packages directory of a managed base runtime."""
+    folder=Path(folder)
+    if os.name=='nt':
+        return folder/'Lib'/'site-packages'
+    matches=sorted(folder.glob('lib/python3.*/site-packages'),reverse=True)
+    return matches[0] if matches else folder/'lib'/'site-packages'
+
 def command(root,stage,args=(),*,frozen):
     root=Path(root);key=profile_for(stage,args);spec=PROFILES[key]
     if frozen or os.environ.get('RGB_MOCAP_MANAGED') == '1':
         base=PROFILES[spec['base']] if spec['base'] else spec
-        python=root/base['folder']/'python.exe'
+        python=interpreter(root/base['folder'])
         if not (root/spec['folder']).is_dir() or not python.is_file():
             raise RuntimeError(key+' runtime is missing. Run Setup to repair this installation.')
         # Isolated mode ignores PYTHONIOENCODING/PYTHONUTF8 from the GUI.
         return [str(python),'-I','-X','utf8',str(root/'worker_boot.py'),stage,*map(str,args)]
-    python=root/spec['dev']/'Scripts/python.exe'
+    python=root/spec['dev']/'Scripts/python.exe' if os.name=='nt' else root/spec['dev']/'bin'/'python'
     if not python.is_file(): raise RuntimeError(key+' development runtime is missing. Prepare its pinned environment.')
     return [str(python),'-X','utf8','-m','mocap.worker_progress',stage,*map(str,args)]
 
@@ -53,11 +80,11 @@ def activate(root,key,base_root=None):
     root=Path(root).resolve();spec=PROFILES[key]
     base=PROFILES[spec['base']] if spec['base'] else spec
     base_root=Path(base_root).resolve() if base_root else root
-    python=base_root/base['folder']/'python.exe'
+    python=interpreter(base_root/base['folder'])
     if Path(sys.executable).resolve()!=python.resolve():
         raise RuntimeError('Wrong interpreter for '+key+'. Run Setup to repair this installation.')
     if '.'.join(map(str,sys.version_info[:3]))!=spec['python']: raise RuntimeError('Unexpected Python version for '+key)
-    site=base_root/base['folder']/'Lib/site-packages'
+    site=site_packages(base_root/base['folder'])
     overlay=root/spec['folder'] if spec['base'] else site
     if not overlay.is_dir(): raise RuntimeError(key+' runtime is missing. Run Setup to repair it.')
     if spec['base']: sys.path.insert(0,str(overlay))

@@ -1,6 +1,6 @@
 """PEAR capture, preview and camera controls."""
 from collections import deque
-import time,subprocess,re,threading,json
+import os,time,subprocess,re,threading,json
 from pathlib import Path
 import numpy as np
 from .theme import set_appearance_style
@@ -23,6 +23,27 @@ class CameraScan:
             from PySide6.QtMultimedia import QMediaDevices
             devices=[dict(name=d.description(),id=bytes(d.id()).hex(),mf_index=i) for i,d in enumerate(QMediaDevices.videoInputs())]
         except (ImportError,RuntimeError):pass
+        if os.name!='nt':
+            # Linux: /dev/videoN is what cv2 opens. Some drivers expose extra
+            # metadata nodes; keep only nodes that deliver a frame via V4L2.
+            try:
+                import cv2 as _cv2
+                usable=[]
+                names=[d['name'] for d in devices]
+                paths=sorted(Path('/dev').glob('video[0-9]*'))
+                for path in paths:
+                    cap=_cv2.VideoCapture(str(path),_cv2.CAP_V4L2)
+                    ok=False
+                    if cap.isOpened():
+                        cap.set(_cv2.CAP_PROP_FRAME_WIDTH,160);cap.set(_cv2.CAP_PROP_FRAME_HEIGHT,120)
+                        ok=cap.read()[0]
+                    cap.release()
+                    if ok:
+                        label=names[len(usable)] if len(names)==len(paths) else path.name
+                        usable.append(dict(name=label or path.name,id='v4l2:'+str(path),v4l2_path=str(path),mf_index=len(usable)))
+                devices=usable
+            except Exception:pass
+            self.devices=devices;return
         try:
             from .paths import ROOT
             if self.cancelled.is_set():return

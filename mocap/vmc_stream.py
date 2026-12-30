@@ -44,6 +44,9 @@ ROOT = (osc_string('/VMC/Ext/Root/Pos') + osc_string(',sfffffff') + osc_string('
         + TRANSFORM.pack(0., 0., 0., 0., 0., 0., 1.))
 STATUS = osc_string('/VMC/Ext/OK') + osc_string(',i')
 TIME = osc_string('/VMC/Ext/T') + osc_string(',f')
+# Face expressions per the VMC extension: /VMC/Ext/Blend/Shape name value.
+BLEND_HEADER = osc_string('/VMC/Ext/Blend/Shape') + osc_string(',sf')
+BLEND_PREFIXES = {}
 
 
 def bundles(messages, limit):
@@ -126,13 +129,34 @@ class VmcStream:
         self.rig_key = None
         self.pose = None
         self.latest = ()
+        self.face = None      # (channel, value) tuples for the current frame
         self.problem = None
+
+    def publish_face(self, values):
+        """Attach face expressions to the next frame.
+
+        values: mapping of blendshape name to value in [0, 1], or None to
+        stop sending face channels.
+        """
+        self.face = None if not values else tuple(values.items())
+
+    def _blend_messages(self):
+        messages = []
+        for name, value in self.face or ():
+            prefix = BLEND_PREFIXES.get(name)
+            if prefix is None:
+                prefix = BLEND_HEADER + osc_string(name)
+                BLEND_PREFIXES[name] = prefix
+            messages.append(prefix + FLOAT.pack(max(0., min(1., float(value)))))
+        return tuple(messages)
 
     def _send(self):
         if self.socket is None:
             return
         now = monotonic()
         frame = (ROOT, *self.latest) if self.latest else ()
+        if self.face:
+            frame = frame + self._blend_messages()
         stamp = TIME + FLOAT.pack(now - self.started_at)
         status = STATUS + INT.pack(int(bool(self.latest)))
         try:
@@ -173,6 +197,7 @@ class VmcStream:
     def close(self):
         if self.socket is not None:
             self.latest = ()
+            self.face = None
             self._send()
             self.socket.close()
             self.socket = None

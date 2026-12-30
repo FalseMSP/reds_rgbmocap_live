@@ -16,6 +16,9 @@ def worker_command(stage: str, *args: str) -> list[str]:
     if stage == 'face_track':
         from .face_runtime import command as face_command
         return face_command(args)
+    if stage == 'live_face':
+        from .face_runtime import live_command
+        return live_command(args)
     if stage == 'sam31_people':
         from .sam31_runtime import command as sam31_command
         return sam31_command(args)
